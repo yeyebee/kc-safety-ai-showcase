@@ -1,0 +1,341 @@
+# 아키텍처
+
+정부 R&D 과제 의 본 담당 조직 담당분 (WEB/APP 플랫폼) 아키텍처 문서.
+실 개발 저장소는 별도 사설. 이 문서는 협업기관·개인정보·인프라 좌표를 마스킹한 공개본.
+
+---
+
+## 1. 시스템 지형도
+
+```
+┌────────────────┐    ┌────────────────┐    ┌────────────────┐
+│  Mobile (Expo) │    │ Web Admin      │    │ External LMS   │
+│  · 촬영·라이브  │    │ (SvelteKit)    │    │ (2차년도 연동)  │
+│  · AR 오버레이  │    │ · 이력·룰셋 관리│    │                │
+└───────┬────────┘    └───────┬────────┘    └───────┬────────┘
+        │                     │                     │
+        │             HTTPS (Cloudflare Tunnel)     │
+        │                     │                     │
+        └─────────────────────┼─────────────────────┘
+                              ▼
+                    ┌──────────────────┐
+                    │  API (NestJS 11) │
+                    │  · JWT · RBAC    │
+                    │  · Prisma 6      │
+                    │  · Rule Engine   │
+                    │  · Risk Score    │
+                    └────────┬─────────┘
+                             │
+                ┌────────────┼────────────┐
+                ▼            ▼            ▼
+        ┌──────────┐  ┌──────────┐  ┌─────────────────┐
+        │ PostgreSQL│  │ Object   │  │ AI Server       │
+        │ +pgvector │  │ Storage  │  │ (FastAPI)       │
+        │           │  │ (사진)    │  │ · YOLOv11       │
+        │ · Evidence│  │           │  │ · MobileNetV3   │
+        │ · Item    │  │           │  │ · EasyOCR       │
+        │ · RuleSet │  └──────────┘  └─────────────────┘
+        │ · Recall  │
+        │ · Standard│
+        └──────────┘
+```
+
+## 2. 3계층 스키마 — Evidence · Item · Attribute
+
+계획서가 요구한 표준 입출력 구조를 그대로 Prisma 스키마에 반영.
+
+```prisma
+model Evidence {
+  id           String  @id @default(cuid())
+  sessionId    String
+  photoUrl     String
+  capturedAt   DateTime
+  items        Item[]     // 한 사진에 여러 품목
+  riskScore    Int?
+  riskGrade    RiskGrade? // low | mid | high | unknown
+  violations   Violation[]
+}
+
+model Item {
+  id           String @id @default(cuid())
+  evidenceId   String
+  category     String       // gpc-* slug (협업 시험연구원 35 슬러그)
+  confidence   Float
+  bbox         Json         // [x, y, w, h]
+  attributes   Attribute[]  // OCR·hazard 등 부가 속성
+}
+
+model Attribute {
+  id      String @id @default(cuid())
+  itemId  String
+  type    String  // hazard | ocr_kc | ocr_age | ocr_safety
+  value   String
+  bbox    Json?
+  score   Float?
+}
+```
+
+세 계층으로 나눈 이유:
+- **Evidence** — 사진 한 장 단위 (사용자 캡처 이벤트)
+- **Item** — 사진 안의 품목 개별 (분류기 출력. 한 사진에 여러 품목 가능)
+- **Attribute** — 품목 안의 개별 속성 (탐지기 · OCR 출력)
+
+RiskScore 는 **Evidence 단위**로 계산 (사진 전체의 종합 위험도). 개별 위해요소는
+`Violation` 으로 별도 기록 (안전기준 코드 참조).
+
+## 3. Rule Engine 흐름
+
+Forward-chaining 룰엔진. AI 출력을 안전기준의 언어로 옮기는 층.
+
+```
+AI 출력 (분류 + 탐지 + OCR)
+        │
+        ▼
+   fact 정규화
+   · product_type: "car_seat"
+   · detected: ["opening_gap", "long_cord"]
+   · ocr: { kc_mark: false, age_label: "3+", safety_text: "..." }
+        │
+        ▼
+   활성 RuleSet 순회
+   · KOTITI-Sheet3-013 (when: product_type=car_seat AND (detected has opening_gap OR long_cord))
+     → violation=high, add_score=6, standard_code=KOTITI-Sheet3-013
+   · KOTITI-Sheet3-042 (when: ocr.kc_mark = false)
+     → violation=mid, add_score=3
+   ...
+        │
+        ▼
+   Risk Score 누적
+   · 매칭된 룰 add_score 합
+   · × EU RAPEX RAG SEVERITY_MATRIX 가중치
+   · → grade (low: 1~6, mid: 6~12, high: ≥12)
+        │
+        ▼
+   Response
+   · score, grade
+   · violations: [{ rule_id, standard_code, severity, message }]
+   · guides: [ ... 안전 가이드 텍스트 ]
+   · similar_recalls: [ ... GIN 인덱스 매칭 ]
+```
+
+### 3.1 RuleSet DSL
+
+안전기준 raw xlsx (외부 시험연구원 협업 산출) 를 스크립트로 자동 변환한 JSON 룰셋.
+
+```json
+{
+  "id": "KOTITI-Sheet3-013",
+  "category": "gpc-77011400",
+  "when": {
+    "all": [
+      { "fact": "product_type", "eq": "car_seat" },
+      { "any": [
+        { "detected": "opening_gap" },
+        { "detected": "long_cord" }
+      ]}
+    ]
+  },
+  "then": {
+    "violation": "high",
+    "add_score": 6,
+    "standard_code": "KOTITI-Sheet3-013",
+    "message": "하네스 이탈 위험"
+  },
+  "enabled": true,
+  "meta": { "kotiti_row": 13, "kotiti_element": "하네스 이탈" }
+}
+```
+
+### 3.2 RuleSet 버전 진화
+
+| 버전 | 활성 룰 | 도입 배경 |
+|---|---|---|
+| v0.3 | 6 (수기 시드) | 초기 e2e 검증용 |
+| v0.4 | 29 | 시험연구원 raw 도입 |
+| v0.5 | 35 | 예시판 룰셋 (2 품목) |
+| **v0.6** | **260** | 본편 룰셋 (17 품목) — 7.4배 격상 |
+
+v0.5 → v0.6 격상 시 **soft drop** 설계 (외부 시험연구원 안내로 학습 제외 요청된 3
+품목은 `enabled=false` 강제, 데이터·메타는 보존).
+
+## 4. Risk Score — EU RAPEX RAG SEVERITY_MATRIX
+
+24 증상 × 11 부위 매트릭스로 위해요소의 severity 계산. 계획서 명시 알고리즘.
+
+```typescript
+// 24 rows × 11 cols
+export const SEVERITY_MATRIX: number[][] = [
+  // 손·팔 머리 얼굴 가슴 복부 등 다리·발 전신 피부 호흡기 기타
+  [ 0,    0,   2,   0,   3,   0,  0,     3,   0,   4,     0 ],  // 삼킴
+  [ 3,    4,   4,   3,   3,   3,  3,     3,   3,   0,     0 ],  // 베임
+  [ 3,    5,   5,   4,   4,   4,  3,     4,   3,   0,     0 ],  // 찔림
+  // ... 24 증상
+];
+```
+
+매칭 체인:
+1. YOLO 클래스 → 위해요소 → lexicon 으로 증상 매핑
+2. 증상 × 부위 (룰엔진 fact) → SEVERITY_MATRIX 조회
+3. × RuleSet add_score → 누적
+4. 임계값 대비 grade 산출
+
+## 5. 데이터 파이프라인
+
+### 5.1 3층 구분 (핵심 개념)
+
+| 층 | 형태 | 규모 스냅샷 | 용도 |
+|---|---|---|---|
+| **RecallCase** (DB) | 텍스트 메타 (recall_reason 등) | 3,324건 | 유사 리콜 매칭 · fact 자동 분류 |
+| **raw 저장소** (이미지) | 폴더 + meta.txt + 사진 | 918 폴더 | 학습 후보 · UI 썸네일 |
+| **Label Studio 태스크** | bbox 라벨링 대상 | 525 태스크 | 재학습 입력 |
+
+한 소스가 세 층 모두에 있지 않을 수 있음. 예: 외부 시험연구원이 준 raw xlsx 는
+텍스트 corpus 로만 들어감 (사진 없음). 그래서 corpus 3,324 중 이미지 학습 가능한 것은
+918 폴더에 제한됨.
+
+### 5.2 소스별 이관 흐름
+
+```
+외부 시험연구원 raw xlsx  ─▶ 파싱 스크립트 ─▶ RecallCase 시드 (텍스트만)
+                              (~2,400건)
+
+학생/대학원생 수집 zip     ─▶ ingest 스크립트 ─▶ data/raw/{도메인}/ (이미지+meta)
+                              ↓                    ↓
+                         audit CSV        import-recalls.ts ─▶ RecallCase upsert
+                              ↓                    ↓
+                    (recall_id 정규화)      hazardClasses 자동 분류
+                              ↓
+                    refresh-data.sh ─▶ rsync ─▶ Label Studio storage sync
+                                      ↓                     ↓
+                                (_low_res 제외)       recursive_scan
+                                                            ↓
+                                                    enrich-tasks.py
+                                                    (meta.txt → task.data)
+```
+
+### 5.3 recall_id 정규화 규칙
+
+이관 스크립트 `decide_target()` 가 `source_url` 도메인으로 분기하며 recall_id 도
+동시에 정규화:
+
+- EU (`ec.europa.eu`): `A11/1222/17` · `A11.1222.17` · `A11 1222 17` → `A11-1222-17`
+- 한국 (`isafe.go.kr`): 숫자 그대로 (`122`, `130`, ...)
+- CPSC (`cpsc.gov`): `14-236` 형식 그대로
+- 국내 인증 (`safetykorea.kr`): 대문자·공백 제거 (`CB061R1221-6001B`)
+
+**핵심**: 정규화 규칙을 코드에 상수로 못박음. 규칙이 스크립트마다 다르면 소스 간
+중복 검사가 뚫린다.
+
+### 5.4 low-res 격리 정책
+
+짧은 변 500px 미만은 이관 시 `_low_res/` 서브폴더로 격리. `refresh-data.sh` 의 rsync
+`--exclude='_low_res/'` 로 서버·Label Studio 에 안 올라감. 학습만 격리, 텍스트 매칭
+corpus 에는 여전히 기여.
+
+## 6. AI 파이프라인
+
+### 6.1 3 모델 분리
+
+한 모델(예: YOLOv11-seg) 로 통합 가능하지만 분리:
+
+| 모델 | 역할 | 왜 분리 |
+|---|---|---|
+| YOLOv11s | 위해 6 + 안전마크 3 = 9 클래스 bbox | 좁은 bbox 다수, 별도 학습 스케줄 |
+| MobileNetV3-small | 협업 시험연구원 35 슬러그 카테고리 분류 | 온디바이스 이관용 경량 |
+| EasyOCR | KC 마크 아래 국문 텍스트 · 사용연령 · 주의문구 | 인증마크는 정형 그래픽 but 그 아래 국문 OCR |
+
+### 6.2 학습 데이터 규모 스냅샷
+
+| 모델 | 학습 데이터 | 결과 |
+|---|---|---|
+| `hazard_v1.pt` | 79장 | mAP50 0.53 (sharp_edge 편중) |
+| `category_v3.pt` | 177장 / 8 슬러그 | val_acc 85.7% |
+
+다음 라운드에서 R5-F/G 이관분 라벨링 완료 후 `hazard_v2`·`category_v4` 재학습.
+
+## 7. 모바일 아키텍처
+
+Expo SDK 52 + React Native 0.76 + react-native-vision-camera v4.
+
+- **단발 검사 모드**: 촬영 → 서버 분석 → 결과 화면
+- **라이브 비전 모드**: 카메라 open + 2초 sampling → 서버 → AR 오버레이
+
+### 7.1 배포 채널
+
+- **개발**: Expo Dev Client (USB 직결 or QR)
+- **배포**: EAS Build (Cloud) + EAS OTA (production channel)
+  - 자바스크립트 번들 교체는 앱 재심사 없이 즉시 반영
+  - 네이티브 변경(카메라 권한 등) 은 새 빌드 필요
+
+### 7.2 iOS
+
+1차년도 보류. Apple Developer Program 예산 미확보. 안드로이드에서 성능 확인 후
+2차년도 판단.
+
+## 8. 라벨링 파이프라인 (Label Studio)
+
+### 8.1 4-소스 통합
+
+한 프로젝트(`kc-safety-objects`, id=1) 에 소스별 storage 4개 붙임:
+
+| storage id | title | 실 경로 |
+|---|---|---|
+| 1 | safetykorea raw | /data-source/raw/safetykorea |
+| 2 | isafe raw | /data-source/raw/isafe |
+| 3 | eu-safety-gate raw | /data-source/raw/eu-safety-gate |
+| 4 | cpsc raw | /data-source/raw/cpsc |
+
+**설계 원칙**: 소스별 특수 로직은 코드가 아니라 데이터 상수 (`DEFAULT_STORAGES` dict)
+에. 다음 소스가 붙을 때 손봐야 할 곳이 3개 이하가 되도록 유지.
+
+### 8.2 task enrich
+
+Storage sync 는 image URL 만 task 에 넣음. 학생이 "왜 이 사진이 리콜됐는지" 를
+보려면 meta.txt 파싱 → task.data 주입 필요. `enrich-tasks.py` 가 컨테이너 안에서
+실행:
+
+```python
+IMG_SOURCE_RE = re.compile(r"raw/(safetykorea|isafe|eu-safety-gate|cpsc)/([^/]+)/")
+
+for task in all_tasks:
+    img = task['data']['image']
+    m = IMG_SOURCE_RE.search(img)
+    source, recall_id = m.group(1), m.group(2)
+    meta = parse_meta(DATA_ROOT / source / recall_id / "meta.txt")
+    task.data.update({
+        "source_name": source,      # 'source' 는 LS 예약어라 충돌 → source_name
+        "recall_id": recall_id,
+        "product_name": meta['product_name'],
+        "recall_reason": meta['recall_reason'],
+        ...
+    })
+```
+
+주의: `source` 필드명은 Label Studio 코어 예약어와 충돌 (Image 컴포넌트 storage
+backend 등). 라벨 화면에 task 전체 JSON 이 dump 되는 이슈 발생. **`source_name`
+으로 우회**.
+
+## 9. 배포 인프라
+
+- **개발/추론 머신**: Ubuntu Server 24.04 LTS (RTX 5060 Ti / RAM 32GB / CUDA 12.8+ / PyTorch 2.6+)
+- **외부 노출**: Cloudflare Tunnel (무료, CGNAT 우회)
+- **DB 백업**: Oracle Cloud Always Free (standby PG)
+
+## 10. 참여 기관 인터페이스
+
+과제 구조상 본 담당 조직 담당분은 다른 기관과 다음 지점에서 만남:
+
+- **AI 추론 서버 (외부 대학)** — JSON 스키마 (Evidence·Item·Attribute) 로 결과 수신
+- **안전기준·리콜 raw (외부 시험연구원)** — xlsx 파싱 스크립트로 우리 DB 시드
+- **통관 실증 (외부 관리원)** — 2차년도 실증 단계 인터페이스
+
+각 인터페이스는 우리쪽 스키마 (Evidence·Item·Attribute) 로 정규화되어 들어옴. 이
+스키마가 사실상 프로젝트 전체의 공통어.
+
+## 11. 참고 문서
+
+- [../README.md](../README.md) — 프로젝트 개요
+- [datasets.md](./datasets.md) — 데이터 소스 카탈로그
+- [../blog-post.md](../blog-post.md) — 블로그 발행본
+- [../tools/data-import/README.md](../tools/data-import/README.md) — 이관 스크립트 설계
+- [../tools/labeling/README.md](../tools/labeling/README.md) — Label Studio 파이프라인
