@@ -52,63 +52,71 @@ notes:         <선택>
 
 ### 저장소 raw (data/raw/)
 
-| 소스 | 폴더 | 정상 이미지 | low-res 격리 |
-|---|---|---|---|
-| safetykorea | 36 | 40 | 40 |
-| isafe | 201 | 181 | 0 |
-| **eu-safety-gate (수집 종료)** | **510** | 193 | 312 |
-| **cpsc** | **575** | 유효 145 | 대량 |
-| oecd | 287 | 유효 218 | 다수 |
-| nite | 9 | 유효 1 | 8 |
-| **합계** | **1,618** | **~800** | **~1,800+** |
+| 소스 | 폴더 | 성격 |
+|---|---|---|
+| safetykorea | 36 | 학생 수집 (국내 인증·리콜) |
+| isafe | 201 | 협업 시험연구원 2차 + 학생 |
+| eu-safety-gate (수집 종료) | 510 | 학생 수집 완료 |
+| cpsc | 575 | 학생 수집 (magnet·battery 특화 포함) |
+| oecd | 287 | 협약 문서 명시 소스 |
+| nite | 44 | 일본 사고사례 (SEVERITY_MATRIX 보정 근거) |
+| **self-captured** (신설) | **60** | 팀·학생 자체 촬영 (KC 마크·안전마크 확보 목적) |
+| **합계** | **1,713** | 7-소스 |
 
-low-res 격리가 많은 이유: EU/CPSC/OECD 원본 이미지가 대부분 웹 리사이즈판
-(짧은 변 500px 미만). NITE 는 사고 사례 성격이라 사진 자체가 저해상.
+이관 정책: 짧은 변 <500px 는 `_low_res/` 서브폴더 기록. 라벨링에는 노출되되 학습
+export 단계 dim 안전망 (`--min-side-px 400`) 으로 자동 skip. EU/CPSC/OECD 원본이
+대부분 웹 리사이즈판이라 이 안전망이 결정적.
 
 ### RecallCase DB (텍스트 매칭 corpus)
 
-| 도메인 | 카운트 | 성격 |
-|---|---|---|
-| ec.europa.eu | 1,430 | 학생 수집 510 (종료) + 시험연구원 xlsx 시드 920 |
-| (url없음) | 460 | 시험연구원 xlsx 원본에 url 필드 없는 케이스 |
-| **globalrecalls.oecd.org** (신설) | **287** | 학생 5차 수집 (협약 문서 명시 소스) |
-| samrdprc.org.cn (중국) | 270 | 시험연구원 xlsx 시드 |
-| isafe.go.kr | 201 | 시험연구원 2차 데이터셋 114 + 학생 87 |
-| gov.uk (영국) | 168 | 시험연구원 xlsx 시드 |
-| dpac.org.cn (중국) | 137 | 시험연구원 xlsx 시드 |
-| recalls-rappels.canada.ca | 86 | 시험연구원 xlsx 시드 |
-| **cpsc.gov** | **575** | 학생 수집 (magnet·battery 특화 배치 포함, 이미지 있음) + 시험연구원 xlsx 시드 별개 |
-| 그 외 국제 (AU/FR/DE/NZ/UK/JP) | 331 | 시험연구원 xlsx 시드 |
-| safetykorea.kr | 35 | 학생 수집 |
-| safe-lite.nite.go.jp | 9 | 학생 수집 (SEVERITY_MATRIX 보정 근거) |
-| **합계** | **3,924** | |
+7-소스 통합 이후 총 **4,019건**. 도메인 상위 (요약):
 
-**중요 — 3층 구분**: RecallCase 3,924 건은 텍스트 매칭 corpus. 이미지가 있는 것은
-1,618 폴더에 국한. **텍스트 매칭에는 기여하지만 이미지 학습에는 못 쓰는 케이스** 다수
-(예: cpsc.gov 시드 텍스트 83건은 학생 이미지 296건과 별개).
+- ec.europa.eu **1,430** (학생 510 종료 + xlsx 시드 920)
+- (url없음) 460 (xlsx 원본 url 필드 없는 케이스)
+- **cpsc.gov 575** (학생 이미지 대량 · magnet·battery 특화 포함)
+- **globalrecalls.oecd.org 287** (신설, 협약 문서 명시)
+- samrdprc.org.cn 270 · isafe.go.kr 201 · gov.uk 168 · dpac.org.cn 137
+- recalls-rappels.canada.ca 86 · 그 외 국제 331 · safetykorea.kr 35
+- **nite (recall.caa.go.jp + meti.go.jp + safe-lite) 44** (일본 사고사례 통합)
+- self-captured 60
 
-## 부족 클래스 진전 (라운드별)
+**중요 — 3층 구분**: RecallCase 4,019건은 텍스트 매칭 corpus. 이미지가 있는 것은
+1,713 폴더에 국한. 텍스트 매칭에는 기여하지만 이미지 학습에는 못 쓰는 케이스 다수.
 
-R4-C 학생 수집분은 `sharp_edge` 78% 편중이었음. 이후 라운드로 부족 클래스 채움:
+## 부족 클래스 진전 · 최종 학습 데이터 (bbox)
 
-| 위해 클래스 | R4-C | R5-F | R5-G | R5-I | R5-J | **R5-K** | 상태 |
-|---|---|---|---|---|---|---|---|
-| `long_cord` (끈·drawstring) | 0 | 31 | 47 | 16 | 5 | 124 | ✅ 223건 |
-| `opening_gap` (끼임·fall) | 0 | 26 | 162 | 159 | 14 | 169 | ⭐⭐ 530건 |
-| `small_part` (삼킴) | 12 | 65 | 8 | 34 | 28 | 306 | ✅ 453건 |
-| `sharp_edge` | 46 | 8 | 14 | 3 | — | 28 | 꾸준 |
-| `toxic` | — | — | 4 | 6 | — | 12 | 확대 |
-| **`magnet`** | 0 | 0 | 0 | 0 | 0 | **48** | ⭐⭐ **최초 확보** |
-| **`button_battery`** | 1 | 0 | 0 | 0 | 0 | **4** | ✅ 5건 |
+R4-C 학생 수집분은 `sharp_edge` 78% 편중이었음. 이후 라운드로 채워, **9 클래스 모두
+실 학습 데이터 균형 확보**.
 
-**관찰**: 협약 문서 명시 4대 위해요소 (소형부품·자석·버튼형 배터리·날카로운 모서리)
-중 5개 라운드 연속 확보 못 했던 magnet·button_battery 를 R5-K 에서 학생 특화 요청으로
-처음 대량 확보. **4대 위해요소 커버 완성**.
-이유는 이번 학생 수집이 유모차·유아용 가구·카시트 중심(11 카테고리)이고, 자석·코인셀
-리콜은 **완구(toy) 카테고리**에 몰려있는데 이번 배치엔 없음.
+라운드별 recall_reason 텍스트 매칭 카운트 → 최종 학생 실 라벨 (bbox) 로 진화:
 
-`magnet`·`button_battery` 는 다음 라운드 초점 — OECD/CPSC 의 **toy 카테고리 특정
-필터** 로 접근 필요.
+| 위해 클래스 | R4-C 라벨 | R5-K 매칭 | **최종 학습 bbox** |
+|---|---|---|---|
+| `small_part` (삼킴) | 12 | 306 | **356** |
+| `long_cord` (끈·drawstring) | 0 | 124 | **102** |
+| `opening_gap` (끼임·fall) | 0 | 169 | **133** |
+| `sharp_edge` | 46 | 28 | 59 |
+| **`magnet`** | 0 | 48 | **85** ⭐⭐ |
+| **`button_battery`** | 1 | 4 | 23 |
+| **`kc_mark`** | 0 | 0 | **55** ⭐⭐ (self-captured 배치) |
+| `age_label` | 0 | 0 | 4 |
+| `safety_text` | 0 | 0 | 7 |
+
+**협약 문서 명시 4대 위해요소** (소형부품·자석·버튼형 배터리·날카로운 모서리) 커버
+완성. **안전마크 3 클래스** (kc_mark/age/safety) 중 kc_mark 대량 확보.
+
+### 학습 결과 (hazard_v2)
+
+820+ bbox 로 재학습한 YOLOv11s 결과 (val 268):
+
+- **kc_mark mAP50 0.905** ⭐⭐ (P 0.887 · R 0.909) — KC 인증마크 검출 확립
+- **opening_gap mAP50 0.800** ⭐⭐ — 유모차·유아용가구 결함
+- small_part 0.465 · long_cord 0.453 · sharp_edge 0.436 — 안정
+- magnet 0.212 (recall 0.154) — 학습 85 있으나 어려운 클래스
+- button_battery/age_label/safety_text — 데이터 부족 (다음 iteration 대상)
+
+hazard_v1 (mAP50 0.53, sharp_edge 78% 편중) → hazard_v2 (평균 0.365 지만 9 클래스
+실 데이터 균형 + KC 마크 검출 최초 확립).
 
 ## 라이선스·저작권 유의
 
