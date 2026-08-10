@@ -42,46 +42,64 @@
 
 ## 2. 3계층 스키마 — Evidence · Item · Attribute
 
-계획서가 요구한 표준 입출력 구조를 그대로 Prisma 스키마에 반영.
+계획서가 요구한 표준 입출력 구조를 Prisma 스키마에 반영.
 
 ```prisma
 model Evidence {
-  id           String  @id @default(cuid())
-  sessionId    String
-  photoUrl     String
-  capturedAt   DateTime
-  items        Item[]     // 한 사진에 여러 품목
-  riskScore    Int?
-  riskGrade    RiskGrade? // low | mid | high | unknown
-  violations   Violation[]
+  id          String  @id @default(cuid())
+  sessionId   String
+  capturedAt  DateTime
+  imageUrl    String
+  imageWidth  Int
+  imageHeight Int
+  items       Item[]        // 한 사진에 여러 품목
+  reports     RiskReport[]  // 재평가 시 여러 리포트 누적 가능
 }
 
 model Item {
-  id           String @id @default(cuid())
-  evidenceId   String
-  category     String       // gpc-* slug (협업 시험연구원 35 슬러그)
-  confidence   Float
-  bbox         Json         // [x, y, w, h]
-  attributes   Attribute[]  // OCR·hazard 등 부가 속성
+  id                 String @id @default(cuid())
+  evidenceId         String
+  categoryId         String        // → ProductCategory (gpc-* slug, 협업 시험연구원 체계)
+  categoryConfidence Float
+  bboxX  Float; bboxY  Float; bboxW  Float; bboxH  Float
+  attributes         Attribute[]   // 탐지기·OCR 결과
+  appliedStandards   String[]      // 이 품목에 매칭된 안전기준 코드
 }
 
 model Attribute {
-  id      String @id @default(cuid())
-  itemId  String
-  type    String  // hazard | ocr_kc | ocr_age | ocr_safety
-  value   String
-  bbox    Json?
-  score   Float?
+  id        String @id @default(cuid())
+  itemId    String
+  kind      AttributeKind  // enum: hazard | safety_mark | ocr_kc | ocr_age | ocr_safety
+  detection Json           // { class, confidence, bbox, ocr?, spatial }
+  violation Json?          // 룰엔진이 채운 위반 정보 (nullable)
+}
+
+model RiskReport {
+  id                        String   @id @default(cuid())
+  evidenceId                String
+  score                     Float
+  grade                     RiskGrade  // enum: low | mid | high | unknown
+  contributingAttributeIds  String[]
+  ruleVersion               String
+  violations                Json       // [{ruleId, standardCode, severity}]
+  injuries                  Json       // [{ruleId, symptom, bodyPart?, severity?}]
+  guides                    Json       // [{ruleId, text}]
+  narrative                 String?
+  pdfUrl                    String?
+  computedAt                DateTime   @default(now())
 }
 ```
 
-세 계층으로 나눈 이유:
-- **Evidence** — 사진 한 장 단위 (사용자 캡처 이벤트)
+계층별 역할:
+- **Evidence** — 사진 한 장 단위 (사용자 캡처 이벤트, 원본 이미지 URL·크기)
 - **Item** — 사진 안의 품목 개별 (분류기 출력. 한 사진에 여러 품목 가능)
-- **Attribute** — 품목 안의 개별 속성 (탐지기 · OCR 출력)
+- **Attribute** — 품목 안의 개별 속성 (탐지기 · OCR 원 결과 · 룰엔진 판정)
+- **RiskReport** — 사진 전체의 종합 판정 (점수·등급·발화 룰 목록·안전 가이드).
+  **재평가** 시 새 리포트 추가 (룰셋 버전별 이력 보존)
 
-RiskScore 는 **Evidence 단위**로 계산 (사진 전체의 종합 위험도). 개별 위해요소는
-`Violation` 으로 별도 기록 (안전기준 코드 참조).
+Risk Score 는 **Evidence 단위 종합** 이고 `RiskReport.violations` **Json 필드**에 발화한
+룰의 안전기준 코드 목록이 담김. 별도 `Violation` 테이블은 없음 — 조회 성능 · 재평가
+이력 관리 관점에서 Json 필드로 유지가 실용적.
 
 ## 3. Rule Engine 흐름
 
