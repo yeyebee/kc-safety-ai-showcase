@@ -115,8 +115,14 @@ R4-C 학생 수집분은 `sharp_edge` 78% 편중이었음. 이후 라운드로 �
 - magnet 0.212 (recall 0.154) — 학습 85 있으나 어려운 클래스
 - button_battery/age_label/safety_text — 데이터 부족 (다음 iteration 대상)
 
-hazard_v1 (mAP50 0.53, sharp_edge 78% 편중) → hazard_v2 (평균 0.365 지만 9 클래스
-실 데이터 균형 + KC 마크 검출 최초 확립).
+hazard_v1 (mAP50 0.53, sharp_edge 78% 편중) → hazard_v2 (9 클래스 실 데이터 균형
++ KC 마크 검출 최초 확립) → **hazard_v3** (7 클래스 재설계 · 케이스 그룹 split ·
+채널 버그 수정 후 clean 재측정 — [architecture.md §6.4](./architecture.md) 참조.
+v2 세대까지의 수치는 case leakage 로 사후 무효 판정).
+
+카테고리 분류기는 리콜 메타 자동 라벨로 177장/8슬러그 → 3,279장/14슬러그
+(category_v4.1). 글로벌 리콜 포털 추가 배치 294 케이스 이관 포함, 라벨링
+task 총 3,518.
 
 ## 라이선스·저작권 유의
 
