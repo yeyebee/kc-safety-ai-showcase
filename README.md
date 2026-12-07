@@ -14,7 +14,8 @@
 - **협업기관 이름·개인정보·인프라 좌표·raw 데이터는 제외**돼 있음. 아키텍처와 설계
   결정을 이해하는 데 필요한 것만 남김.
 - 블로그 발행 시점 태그: `v1.0-blog` — 블로그 원문은 이 태그의 스냅샷을 가리킵니다.
-- 이후 갱신(산식 확정·근거 추적 등, 2026-09)은 `main` 브랜치에서 계속됩니다.
+- 이후 갱신은 `main` 브랜치에서 계속됩니다 — 2026-09 산식 확정·근거 추적,
+  **2026-10 ~ 11 근거 감사·산식 실험실·품목 화면** (아래 "최근 갱신").
 
 ## 프로젝트 개요
 
@@ -24,7 +25,7 @@
 | 담당 범위 | 모바일 앱 · 웹 관리자 · API 서버 · DB 스키마 · 데이터/라벨링 파이프라인 |
 | 협업 인터페이스 | AI 추론 서버 (외부 대학) · 안전기준/리콜 raw 데이터 (외부 시험연구원) · 통관 실증 (외부 관리원) |
 | 기간 | 1차년도 2026-04 ~ 2026-12 (9개월) |
-| 현재 상태 | 3차 시연 완료(2026-09) · **산식 확정: 품목 사고 통계 + AI 탐지 가중 = 단일 점수·4구간 등급** · 결과 화면 근거 추적(원천 파일·행·모델 버전) 완결 · 라벨링·데이터 라운드 진행 중 |
+| 현재 상태 (2026-11 말) | 10월 현장 시연 대응 · **운영 산식: 품목 사고 통계 + min(5, 물리 위해 ÷ 10) — 9월 정의 유지** · 등급 낮음 / 보통 / 주의 / 위험 · 결과 화면 간편·상세 두 모드 · 품목 화면 9종(점수는 사고 통계가 있는 3종만) · Android·iOS 무선 업데이트 운영 |
 
 ## 스택 결정 요약
 
@@ -34,7 +35,8 @@
 | 언어 | TypeScript 전역 + Python (AI/이관) | 학교·타 기관 협업 러닝 커브 최소화 |
 | DB | PostgreSQL + Prisma 6 | 나중에 pgvector RAG 확장 계획 |
 | API | NestJS 11 | RBAC·JWT·Swagger·DI 내장, 감사 대비 데코레이터 강제 |
-| 모바일 | Expo SDK 52 + React Native 0.76 | 단독 개발자 부담·EAS OTA (재심사 없이 배포) |
+| 모바일 | Expo SDK 57 + React Native 0.86 (2026-09 에 52 → 57) | 단독 개발자 부담·EAS OTA (재심사 없이 배포) |
+| 관리자 웹 | Next.js 15 (App Router) | 리포트·PDF·산식 실험실. 2026-11 부터 앱 화면의 웹 묶음도 하위 경로에 탑재 |
 | 카메라 | react-native-vision-camera v4 | 실시간 프레임 processor 필요 |
 | AI 서버 | FastAPI + Ultralytics YOLOv11 | 모델 추론 원-라이너, python 학생 인계 편함 |
 | 분류기 | MobileNetV3-small | 온디바이스 이관 가능한 경량 |
@@ -50,19 +52,24 @@
 ```
 apps/
 ├── api/           # NestJS 11 + Prisma 6 + PostgreSQL
-├── web/           # SvelteKit 관리자 대시보드
-├── mobile/        # Expo SDK 52 + RN 0.76 + vision-camera
-└── ai/            # FastAPI + Ultralytics + EasyOCR
+├── web-admin/     # Next.js 15 관리자 대시보드 (+ 앱 화면의 웹 묶음)
+├── mobile/        # Expo SDK 57 + RN 0.86 + vision-camera
+└── ai-inference/  # FastAPI + Ultralytics + EasyOCR
 
 packages/
-├── shared-types/  # 스키마 공유 (Evidence, Item, Attribute)
+├── shared-types/  # 스키마·판정 함수 공유 (Evidence, Item, Attribute, 점수 보류 게이트)
+├── rules-schema/  # RuleSet DSL 스키마
+├── api-client/    # API 클라이언트
 └── config/        # eslint / tsconfig / prettier
 
 tools/
 ├── data-import/   # 안전기준 raw xlsx → RuleSet DSL 변환 · 리콜 이관
 ├── labeling/      # Label Studio 셋업 / refresh / task enrich
-└── training/      # YOLOv11 / MobileNetV3 학습
+├── training/      # YOLOv11 / MobileNetV3 학습
+└── validation/    # 원자료 ↔ 구현 대조 검사
 ```
+
+(이전 판의 `web/ # SvelteKit` 표기는 오기였습니다 — 관리자 웹은 처음부터 Next.js.)
 
 ## 데이터 파이프라인 3층
 
@@ -76,6 +83,28 @@ tools/
 
 한 소스가 세 층 모두에 존재하지 않을 수 있음 (예: 텍스트 corpus 는 있지만 이미지가
 없는 경우 — 학습에는 못 쓰지만 유사 리콜 매칭엔 기여). 상세는 [docs/architecture.md](./docs/architecture.md#데이터-파이프라인).
+
+## 최근 갱신 (2026-10 ~ 11)
+
+두 달 동안 한 일은 "더 만들기"보다 **근거를 다시 재는 일**에 가까웠습니다.
+
+| 시기 | 한 일 | 문서 |
+|---|---|---|
+| 10월 | 화면의 숫자를 원자료와 다시 대조 · **점수를 내지 않는 경우**(품목 미확정 · 통계 미지원 · 위해 부위 미특정)를 정함 · 점수 추적 안내서 | [architecture §4.7](./docs/architecture.md) |
+| 10월 | 공식 인증정보 조회 연동 · 수집 데이터 감사 · 유아 제품 유형 정리 | [architecture §5.5](./docs/architecture.md) · [datasets](./docs/datasets.md) |
+| 11월 | 산식 실험실 · 부위 탐지 모델(시험용) · 가중 구성을 넓힌 산식(v2·v3)을 시험한 뒤 **운영 산식은 9월 정의로 정리** | [architecture §4.8 · §6.6](./docs/architecture.md) |
+| 11월 | 결과 화면의 간편·상세 두 모드 · 등급 이름 변경(낮음 / 보통 / 주의 / 위험) | [architecture §4.9](./docs/architecture.md) |
+| 11월 | 품목 화면 9종 — 사고 데이터(비식별) · 리콜 데이터 · KC 정보 · 앱 화면의 웹판 | [architecture §7.3 · §7.4](./docs/architecture.md) |
+| 11월 | 신규 품목 분류 후보 검증 → **배포 보류** | [architecture §6.8](./docs/architecture.md) |
+| 9 ~ 11월 | iOS TestFlight 배포 · Expo SDK 57 업그레이드 · 배포 절차 정비 | [architecture §7.2 · §9.1](./docs/architecture.md) |
+
+읽을 때 주의할 점:
+
+- 점수는 **품목 사고 통계에서 출발하는 참고 점수**입니다. 제품의 사고 확률이나 안전 인증
+  결과가 아닙니다.
+- 부위 탐지 모델은 시험용이고 신규 품목 분류 후보는 배포를 보류했습니다. 문서의 일치
+  수치는 독립된 성능 지표가 아닙니다.
+- "미확인"은 사진에서 찾지 못했다는 뜻이며, 제품에 표시가 없다는 판정이 아닙니다.
 
 ## 라운드 진행 방식
 
